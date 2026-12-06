@@ -20,9 +20,9 @@ class PbDatabase {
     this.charas = [];
 
     this.initData();
-    // Seed GM account (rank index 52 = "GM" in ranks.json, all weapons unlocked)
+    // Seed GM account (rank index 53 = "GM" in ranks.json, all weapons unlocked)
     const gm = this.getOrCreateUser("GM", "gm_sid");
-    gm.stats.rank = 52;
+    gm.stats.rank = 53;
     gm.isGM = true;
     gm.points = 99999999;
     gm.cash = 99999999; // PBC (PB COIN) - shown as the cash balance in the client
