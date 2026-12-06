@@ -19,6 +19,8 @@ const db = require("./pb_database");
 
 const PORT = process.env.PORT || 3000;
 const BASE_DIR = __dirname;
+// Files at the repo root that may be served publicly (everything else at the root is server code/config)
+const ROOT_PUBLIC_FILES = new Set(["index.html", "jogo.html", "viewer.html", "cc.js", "k2.webp", "K-2.obj"]);
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -146,6 +148,22 @@ const server = http.createServer((req, res) => {
   const parsed = url.parse(req.url, true);
   const pathname = parsed.pathname;
 
+  // Health check for Railway
+  if (pathname === "/health") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, uptime: Math.floor(process.uptime()) }));
+  }
+
+  // Admin UI and admin APIs require HTTP Basic auth (user: GM, password: GM password)
+  if (pathname === "/admin" || pathname === "/admin/" || pathname.startsWith("/api/admin/")) {
+    const m = /^Basic (.+)$/.exec(req.headers.authorization || "");
+    const [u, ...rest] = m ? Buffer.from(m[1], "base64").toString().split(":") : [""];
+    if (!(db.isGMNick(u) && db.checkGMPassword(rest.join(":")))) {
+      res.writeHead(401, { "WWW-Authenticate": 'Basic realm="PBMobile Admin"', "Content-Type": "text/plain" });
+      return res.end("Unauthorized");
+    }
+  }
+
   // 1. Admin UI Endpoint
   if (pathname === "/admin" || pathname === "/admin/") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -158,8 +176,8 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ v: "202610262100" }));
   }
 
-  // GM rank badge: text "GM" instead of the default patent icon (rank index 52)
-  if (pathname === "/rml/patentes_nativas/52.png") {
+  // GM rank badge: text "GM" instead of the default patent icon (rank index 53 = "GM" in ranks.json)
+  if (pathname === "/rml/patentes_nativas/53.png") {
     res.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "no-cache" });
     return res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="4" y="4" width="92" height="92" rx="14" fill="#1b1f27" stroke="#ffc83d" stroke-width="5"/><text x="50" y="66" font-family="Arial Black,Arial,sans-serif" font-weight="900" font-size="44" text-anchor="middle" fill="#ffc83d">GM</text></svg>');
   }
@@ -256,13 +274,26 @@ const server = http.createServer((req, res) => {
       }
     }
   } else {
-    const candidate = path.join(BASE_DIR, pathname.startsWith("/") ? pathname.slice(1) : pathname);
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      localFile = candidate;
-    } else {
-      const rootCandidate = path.join(BASE_DIR, path.basename(pathname));
-      if (fs.existsSync(rootCandidate) && fs.statSync(rootCandidate).isFile()) {
-        localFile = rootCandidate;
+    // Never serve dotfiles (.git), node_modules, or server source files at the repo root
+    let decoded = pathname;
+    try { decoded = decodeURIComponent(pathname); } catch (e) {}
+    const segs = decoded.split("/").filter(Boolean);
+    const unsafe = decoded.includes("\0") || segs.some(sg => sg.startsWith(".") || sg === "node_modules");
+    const isAllowed = (f) => {
+      const rel = path.relative(BASE_DIR, f);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) return false;
+      if (!rel.includes(path.sep)) return ROOT_PUBLIC_FILES.has(rel);
+      return true;
+    };
+    if (!unsafe) {
+      const candidate = path.join(BASE_DIR, decoded);
+      if (isAllowed(candidate) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        localFile = candidate;
+      } else {
+        const rootCandidate = path.join(BASE_DIR, path.basename(decoded));
+        if (isAllowed(rootCandidate) && fs.existsSync(rootCandidate) && fs.statSync(rootCandidate).isFile()) {
+          localFile = rootCandidate;
+        }
       }
     }
   }
@@ -1367,3 +1398,13 @@ server.listen(PORT, "0.0.0.0", () => {
 ======================================================
 `);
 });
+
+process.on("uncaughtException", (e) => console.error("[!] uncaughtException:", e));
+process.on("unhandledRejection", (e) => console.error("[!] unhandledRejection:", e));
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, () => {
+    console.log(`[*] ${sig} received, shutting down`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}
