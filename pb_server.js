@@ -1396,6 +1396,13 @@ server.on("upgrade", (req, socket) => {
   );
 
   let rawBuffer = Buffer.alloc(0);
+  socket.setNoDelay(true);
+  socket.setKeepAlive(true, 15000);
+  // Server ping every 20s so idle connections survive the Railway edge proxy
+  const pingTimer = setInterval(() => {
+    if (socket.writable) socket.write(Buffer.from([0x89, 0x00]));
+  }, 20000);
+  socket.on("close", () => clearInterval(pingTimer));
 
   // Check route: Lobby or Battle
   const isBattle = pathname.startsWith("/b");
@@ -1431,6 +1438,12 @@ server.on("upgrade", (req, socket) => {
         socket.end();
         break;
       }
+      if (frame.opcode === 0x09) {
+        // Ping -> Pong (keeps proxies and clients from timing out)
+        if (socket.writable) socket.write(Buffer.concat([Buffer.from([0x8a, frame.payload.length]), frame.payload]));
+        continue;
+      }
+      if (frame.opcode === 0x0a) continue;
 
       if (frame.opcode === 0x01) {
         // Text JSON Frame
@@ -1440,7 +1453,9 @@ server.on("upgrade", (req, socket) => {
           try {
             const bMsg = JSON.parse(text);
             handleBattleMessage(socket, sid, battleRoomId, bMsg);
-          } catch (e) {}
+          } catch (e) {
+            console.error(`[⚔️ BATTLE] Error handling message in #${battleRoomId}:`, e && e.stack || e);
+          }
         } else {
           handleLobbyMessage(socket, sid, text);
         }
