@@ -4,7 +4,7 @@
   "description": "Point Blank Mobile Dedicated Game & Lobby Server",
   "main": "pb_server.js",
   "scripts": {
-    "start": "node pb_server.js",
+    "start": "node --require @opentelemetry/auto-instrumentations-node/register pb_server.js",
     "preload": "node preload_assets.js",
     "test": "node test_online.js"
   },
@@ -16,5 +16,9 @@
     "fps"
   ],
   "author": "",
-  "license": "ISC"
+  "license": "ISC",
+  "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/auto-instrumentations-node": "^0.84.1"
+  }
 }
