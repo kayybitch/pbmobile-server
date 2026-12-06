@@ -12,3 +12,9 @@ Thumbs.db
 
 # Database backup files
 data/*.bak
+
+# Runtime cache written by the upstream proxy
+home.json
+
+# Player accounts (persisted at DATA_DIR)
+data/accounts.json

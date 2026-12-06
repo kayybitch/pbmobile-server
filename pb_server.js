@@ -506,15 +506,28 @@ function handleLobbyMessage(socket, sid, messageStr) {
   switch (msg.t) {
     case "hello":
     case "resume": {
-      const nick = msg.nick || msg.login || "Soldier_" + sid.slice(0, 4);
-      if (db.isGMNick(nick)) {
-        const alreadyGM = msg.t === "resume" && lobbyClients.get(sid)?.user?.isGM;
-        if (!alreadyGM && !db.checkGMPassword(msg.pw)) {
-          sendWs(socket, JSON.stringify({ t: "authfail", text: "ID atau senha salah." }));
-          return;
+      const nick = String(msg.nick || msg.login || "").trim();
+      const alreadyAuthed = msg.t === "resume" && lobbyClients.get(sid)?.user && lobbyClients.get(sid).user.nick.toLowerCase() === nick.toLowerCase();
+      let authedNick = alreadyAuthed ? lobbyClients.get(sid).user.nick : null;
+      if (!authedNick) {
+        const needLogin = () => sendWs(socket, JSON.stringify({ t: "welcome", sid, tok: "tok_" + sid, edge: "", bin: false, acct: null, room: null, accounts: true, req: msg.req }));
+        const fail = (text) => sendWs(socket, JSON.stringify({ t: "authfail", text }));
+        if (msg.register) {
+          const r = db.registerAccount(nick, msg.pw);
+          if (!r.ok) return fail(r.error);
+          db.saveAccounts();
+          authedNick = nick;
+        } else if (db.isGMNick(nick)) {
+          if (msg.pw === undefined) return needLogin();
+          if (!db.checkGMPassword(msg.pw)) return fail("ID ou senha incorretos.");
+          authedNick = "GM";
+        } else {
+          if (!nick || msg.pw === undefined) return needLogin();
+          authedNick = db.checkAccount(nick, msg.pw);
+          if (!authedNick) return fail("ID ou senha incorretos.");
         }
       }
-      user = db.getOrCreateUser(nick, sid);
+      user = db.getOrCreateUser(authedNick, sid);
       lobbyClients.set(sid, { socket, user });
 
       const existingRoom = db.getRoomByUser(sid);
@@ -1422,6 +1435,7 @@ process.on("unhandledRejection", (e) => console.error("[!] unhandledRejection:",
 for (const sig of ["SIGTERM", "SIGINT"]) {
   process.on(sig, () => {
     console.log(`[*] ${sig} received, shutting down`);
+    db.saveAccounts();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000).unref();
   });
