@@ -34,6 +34,8 @@ class PbDatabase {
     this.createRoom({ title: "💥 5v5 Deathmatch Burning Hall", map: "BurningHall", mode: "dm", kills: 100, hostUser: adminUser });
     this.createRoom({ title: "💣 8v8 Bomb Mission Luxville", map: "Luxville", mode: "bomb", kills: 160, hostUser: adminUser });
     this.createRoom({ title: "🤖 AI Bot Training (ซ้อมกับบอท)", map: "BurningHall", mode: "dm", kills: 100, ai: 1, enemies: 4, dif: 1, hostUser: adminUser });
+    this.loadAccounts();
+    setInterval(() => this.saveAccounts(), 30000).unref();
   }
 
   initData() {
@@ -57,6 +59,69 @@ class PbDatabase {
     } catch (e) {
       console.warn("[!] Warning loading static data:", e.message);
     }
+  }
+
+  // ---- Persistent player accounts (password hash + progress), stored as JSON at DATA_DIR ----
+  accountsFile() {
+    return path.join(process.env.DATA_DIR || path.join(__dirname, "data"), "accounts.json");
+  }
+
+  loadAccounts() {
+    this.accounts = new Map(); // nick(lowercase) -> { nick, salt, hash, user }
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.accountsFile(), "utf8"));
+      for (const a of raw.accounts || []) {
+        this.accounts.set(a.nick.toLowerCase(), a);
+        const u = this.getOrCreateUser(a.nick, "restored");
+        Object.assign(u, a.user || {}, { login: a.nick, nick: a.nick, sid: "restored" });
+      }
+      console.log(`[*] Loaded ${this.accounts.size} accounts from ${this.accountsFile()}`);
+    } catch (e) {
+      if (e.code !== "ENOENT") console.warn("[!] Could not load accounts:", e.message);
+    }
+  }
+
+  saveAccounts() {
+    try {
+      const out = [];
+      for (const a of this.accounts.values()) {
+        const u = this.users.get(a.nick);
+        if (u) a.user = { points: u.points, cash: u.cash, stats: u.stats, equip: u.equip, inventory: u.inventory, card: u.card, nc: u.nc, fx: u.fx };
+        out.push(a);
+      }
+      const file = this.accountsFile();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = file + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify({ accounts: out }));
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      console.warn("[!] Could not save accounts:", e.message);
+    }
+  }
+
+  hashPassword(pw, salt) {
+    return require("crypto").scryptSync(String(pw), salt, 32).toString("hex");
+  }
+
+  // Returns { ok, error }. Nicknames: 3-16 letters/digits/underscore. Passwords: 4-16 chars.
+  registerAccount(nick, pw) {
+    nick = String(nick || "").trim();
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(nick)) return { ok: false, error: "ID deve ter 3-16 letras, números ou _." };
+    if (String(pw || "").length < 4 || String(pw).length > 16) return { ok: false, error: "Senha deve ter 4-16 caracteres." };
+    if (this.isGMNick(nick) || this.accounts.has(nick.toLowerCase()) || ["commander", "admin", "system"].includes(nick.toLowerCase()))
+      return { ok: false, error: "Este ID já está em uso." };
+    this.users.delete(nick); // drop any placeholder profile created by a lookup of an unregistered nick
+    const salt = require("crypto").randomBytes(16).toString("hex");
+    this.accounts.set(nick.toLowerCase(), { nick, salt, hash: this.hashPassword(pw, salt) });
+    return { ok: true };
+  }
+
+  // Returns the canonical nick on success, or null.
+  checkAccount(nick, pw) {
+    const a = this.accounts.get(String(nick || "").trim().toLowerCase());
+    if (!a || pw === undefined || pw === null) return null;
+    const h = Buffer.from(this.hashPassword(pw, a.salt), "hex"), e = Buffer.from(a.hash, "hex");
+    return h.length === e.length && require("crypto").timingSafeEqual(h, e) ? a.nick : null;
   }
 
   // Reserved nickname + password check for the GM account (sha256, override with GM_PASSWORD_SHA256)
