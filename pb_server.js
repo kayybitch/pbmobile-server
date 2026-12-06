@@ -61,6 +61,22 @@ function serveStaticFile(req, res, filePath, explicitMime) {
   return fs.createReadStream(filePath).pipe(res);
 }
 
+// Login throttling: 10 failed logins per IP per 10 minutes blocks that IP until the window ends
+const AUTH_WINDOW_MS = 10 * 60 * 1000, AUTH_MAX_FAILS = 10;
+const authFails = new Map();
+function authBlocked(ip) {
+  const e = authFails.get(ip);
+  if (!e) return false;
+  if (Date.now() - e.since > AUTH_WINDOW_MS) { authFails.delete(ip); return false; }
+  return e.n >= AUTH_MAX_FAILS;
+}
+function authFailed(ip) {
+  const e = authFails.get(ip);
+  if (!e || Date.now() - e.since > AUTH_WINDOW_MS) authFails.set(ip, { n: 1, since: Date.now() });
+  else e.n++;
+}
+setInterval(() => { const now = Date.now(); for (const [k, v] of authFails) if (now - v.since > AUTH_WINDOW_MS) authFails.delete(k); }, 60000).unref();
+
 // Connected Lobby Clients: sid -> { socket, user }
 const lobbyClients = new Map();
 // Battle Rooms: roomId -> { clients: Map(sid -> socket), state: Map(sid -> playerEntity), tickTimer }
@@ -71,13 +87,15 @@ const battleRooms = new Map();
 // -----------------------------------------------------------------------------
 function proxyHttpRequest(req, res, targetUrl) {
   const parsed = url.parse(targetUrl);
+  const fwdHeaders = { ...req.headers };
+  for (const h of ["cookie", "authorization", "x-forwarded-for"]) delete fwdHeaders[h];
   const options = {
     hostname: parsed.hostname,
     port: 443,
     path: parsed.path,
     method: req.method,
     headers: {
-      ...req.headers,
+      ...fwdHeaders,
       host: parsed.hostname,
       "user-agent": req.headers["user-agent"] && !/python|curl|node/i.test(req.headers["user-agent"])
         ? req.headers["user-agent"]
@@ -90,14 +108,24 @@ function proxyHttpRequest(req, res, targetUrl) {
 
   const proxyReq = https.request(options, upstreamRes => {
     // If successful GET request, cache asset to local disk for offline / independent standalone hosting
-    if (req.method === "GET" && upstreamRes.statusCode === 200 && parsed.pathname) {
+    // Only asset folders are cached, and via a temp file so a dropped connection never leaves a truncated asset behind
+    if (req.method === "GET" && upstreamRes.statusCode === 200 && parsed.pathname && /^\/(a|rml|static)\/[^\0]+$/.test(parsed.pathname) && !parsed.pathname.includes("..")) {
       try {
-        const relPath = parsed.pathname.startsWith("/") ? parsed.pathname.slice(1) : parsed.pathname;
-        const safePath = path.normalize(relPath).replace(/^(\.\.[\/\\])+/, "");
+        const safePath = path.normalize(parsed.pathname.slice(1));
         const localSavePath = path.join(BASE_DIR, safePath);
+        if (path.relative(BASE_DIR, localSavePath).startsWith("..")) throw new Error("outside base dir");
         fs.mkdirSync(path.dirname(localSavePath), { recursive: true });
-        const fileStream = fs.createWriteStream(localSavePath);
-        fileStream.on("error", err => console.warn("[Cache Error]", err.message));
+        const tmpPath = localSavePath + "." + process.pid + ".part";
+        const fileStream = fs.createWriteStream(tmpPath);
+        fileStream.on("error", err => { console.warn("[Cache Error]", err.message); fs.unlink(tmpPath, () => {}); });
+        let ok = true;
+        upstreamRes.on("aborted", () => { ok = false; });
+        upstreamRes.on("error", () => { ok = false; });
+        fileStream.on("finish", () => {
+          const want = Number(upstreamRes.headers["content-length"]);
+          if (ok && upstreamRes.complete && (!want || fs.statSync(tmpPath).size === want)) fs.rename(tmpPath, localSavePath, () => {});
+          else fs.unlink(tmpPath, () => {});
+        });
         upstreamRes.pipe(fileStream);
       } catch (err) {
         console.warn("[Cache Failed]", err.message);
@@ -335,6 +363,9 @@ const server = http.createServer((req, res) => {
 // -----------------------------------------------------------------------------
 // WebSocket Engine (Lobby + Battle Sync)
 // -----------------------------------------------------------------------------
+const MAX_WS_FRAME = 256 * 1024;
+
+// Returns null when more bytes are needed, false when the frame is too large
 function parseWebSocketFrame(buffer) {
   if (buffer.length < 2) return null;
   const firstByte = buffer[0];
@@ -354,6 +385,7 @@ function parseWebSocketFrame(buffer) {
     payloadLength = Number(buffer.readBigUInt64BE(2));
     offset = 10;
   }
+  if (!(payloadLength <= MAX_WS_FRAME)) return false;
 
   let maskingKey = null;
   if (isMasked) {
@@ -538,6 +570,8 @@ function handleLobbyMessage(socket, sid, messageStr) {
       if (!authedNick) {
         const needLogin = () => sendWs(socket, JSON.stringify({ t: "welcome", sid, tok: "tok_" + sid, edge: "", bin: false, acct: null, room: null, accounts: true, req: msg.req }));
         const fail = (text) => sendWs(socket, JSON.stringify({ t: "authfail", text }));
+        const ipKey = socket.clientIp || "?";
+        if (authBlocked(ipKey)) return fail("Terlalu banyak percobaan. Coba lagi dalam beberapa menit.");
         if (msg.register) {
           const r = db.registerAccount(nick, msg.pw);
           if (!r.ok) return fail(r.error);
@@ -545,12 +579,12 @@ function handleLobbyMessage(socket, sid, messageStr) {
           authedNick = nick;
         } else if (db.isGMNick(nick)) {
           if (msg.pw === undefined) return needLogin();
-          if (!db.checkGMPassword(msg.pw)) return fail("ID ou senha incorretos.");
+          if (!db.checkGMPassword(msg.pw)) { authFailed(ipKey); return fail("ID ou senha incorretos."); }
           authedNick = "GM";
         } else {
           if (!nick || msg.pw === undefined) return needLogin();
           authedNick = db.checkAccount(nick, msg.pw);
-          if (!authedNick) return fail("ID ou senha incorretos.");
+          if (!authedNick) { authFailed(ipKey); return fail("ID ou senha incorretos."); }
         }
       }
       user = db.getOrCreateUser(authedNick, sid);
@@ -1336,6 +1370,9 @@ server.on("upgrade", (req, socket) => {
     socket.destroy();
     return;
   }
+  // Real client IP (Railway's edge appends it to X-Forwarded-For)
+  const xff = String(req.headers["x-forwarded-for"] || "").split(",").map(s => s.trim()).filter(Boolean);
+  socket.clientIp = xff.length ? xff[xff.length - 1] : socket.remoteAddress;
 
   const sha1 = crypto.createHash("sha1");
   sha1.update(secKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
@@ -1365,9 +1402,17 @@ server.on("upgrade", (req, socket) => {
 
   socket.on("data", chunk => {
     rawBuffer = Buffer.concat([rawBuffer, chunk]);
+    if (rawBuffer.length > MAX_WS_FRAME + 14) {
+      socket.destroy();
+      return;
+    }
 
     while (rawBuffer.length > 0) {
       const frame = parseWebSocketFrame(rawBuffer);
+      if (frame === false) {
+        socket.destroy();
+        return;
+      }
       if (!frame) break;
       rawBuffer = rawBuffer.slice(frame.totalLength);
 
