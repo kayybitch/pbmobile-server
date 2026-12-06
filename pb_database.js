@@ -31,9 +31,13 @@ class PbDatabase {
 
     // Default server rooms
     const adminUser = this.getOrCreateUser("Commander", "host_admin_sid");
-    this.createRoom({ title: "💥 5v5 Deathmatch Burning Hall", map: "BurningHall", mode: "dm", kills: 100, hostUser: adminUser });
-    this.createRoom({ title: "💣 8v8 Bomb Mission Luxville", map: "Luxville", mode: "bomb", kills: 160, hostUser: adminUser });
-    this.createRoom({ title: "🤖 AI Bot Training (ซ้อมกับบอท)", map: "BurningHall", mode: "dm", kills: 100, ai: 1, enemies: 4, dif: 1, hostUser: adminUser });
+    // Default rooms on every Asia server
+    for (const reg of PbDatabase.ASIA_SERVERS) {
+      const n = reg.replace("asia", "Asia ");
+      this.createRoom({ title: `💥 5v5 Deathmatch Burning Hall (${n})`, map: "BurningHall", mode: "dm", kills: 100, hostUser: adminUser, reg });
+      this.createRoom({ title: `💣 8v8 Bomb Mission Luxville (${n})`, map: "Luxville", mode: "bomb", kills: 160, hostUser: adminUser, reg });
+      this.createRoom({ title: `🤖 AI Bot Training (${n})`, map: "BurningHall", mode: "dm", kills: 100, ai: 1, enemies: 4, dif: 1, hostUser: adminUser, reg });
+    }
     this.loadAccounts();
     setInterval(() => this.saveAccounts(), 30000).unref();
   }
@@ -60,6 +64,8 @@ class PbDatabase {
       console.warn("[!] Warning loading static data:", e.message);
     }
   }
+
+  static ASIA_SERVERS = ["asia1", "asia2", "asia3", "asia4", "asia5"];
 
   // ---- Persistent player accounts (password hash + progress), stored as JSON at DATA_DIR ----
   accountsFile() {
@@ -194,7 +200,7 @@ class PbDatabase {
     return user;
   }
 
-  createRoom({ title, map, mode, kills, time, ai, enemies, dif, pw, lock, obs, joinBlock, balance, sp, hostUser }) {
+  createRoom({ title, map, mode, kills, time, ai, enemies, dif, pw, lock, obs, joinBlock, balance, sp, hostUser, reg }) {
     const roomId = this.nextRoomId++;
     const isAi = ai ? 1 : 0;
     const enemyCount = Number(enemies) || (isAi ? 4 : 0);
@@ -229,7 +235,7 @@ class PbDatabase {
       players: 1,
       host: hostUser.sid,
       hostNick: hostUser.nick,
-      reg: "asia",
+      reg: reg || "asia1",
       slots: [
         {
           id: hostUser.sid,

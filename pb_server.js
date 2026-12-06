@@ -19,6 +19,7 @@ const db = require("./pb_database");
 
 const PORT = process.env.PORT || 3000;
 const BASE_DIR = __dirname;
+let homeCache = { at: 0, data: null };
 // Files at the repo root that may be served publicly (everything else at the root is server code/config)
 const ROOT_PUBLIC_FILES = new Set(["index.html", "jogo.html", "viewer.html", "cc.js", "k2.webp", "K-2.obj"]);
 
@@ -147,6 +148,31 @@ function calcAssetHash(type, params) {
 const server = http.createServer((req, res) => {
   const parsed = url.parse(req.url, true);
   const pathname = parsed.pathname;
+
+  // Lobby stats: real online counts per server, merged over the cached upstream feed (events, rankings)
+  if (pathname === "/home.json") {
+    const counts = { cf: 0 };
+    db.constructor.ASIA_SERVERS.forEach(id => (counts[id] = 0));
+    for (const c of lobbyClients.values()) {
+      if (!c.user) continue;
+      const k = c.srv && c.srv in counts ? c.srv : "asia1";
+      counts[k]++;
+    }
+    const playing = Array.from(db.rooms.values()).filter(r => r.state !== "Esperando").length;
+    const send = (base) => {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-cache" });
+      res.end(JSON.stringify(Object.assign({}, base, { online: lobbyClients.size, rooms: db.rooms.size, playing, cf: counts.cf, s: counts })));
+    };
+    if (homeCache.data && Date.now() - homeCache.at < 60000) return send(homeCache.data);
+    return https.get("https://pbmobile.app/home.json", { timeout: 4000 }, (up) => {
+      let buf = "";
+      up.on("data", d => (buf += d));
+      up.on("end", () => {
+        try { homeCache = { at: Date.now(), data: JSON.parse(buf) }; } catch (e) {}
+        send(homeCache.data || {});
+      });
+    }).on("error", () => send(homeCache.data || {})).on("timeout", function () { this.destroy(); });
+  }
 
   // Health check for Railway
   if (pathname === "/health") {
@@ -551,6 +577,7 @@ function handleLobbyMessage(socket, sid, messageStr) {
     }
 
     case "rooms": {
+      if (client && (msg.srv === "cf" || db.constructor.ASIA_SERVERS.includes(msg.srv))) client.srv = msg.srv;
       sendWs(
         socket,
         JSON.stringify({
@@ -580,7 +607,8 @@ function handleLobbyMessage(socket, sid, messageStr) {
         joinBlock: rData.joinBlock,
         balance: rData.balance,
         sp: rData.sp,
-        hostUser: user
+        hostUser: user,
+        reg: rData.srv === "cf" || db.constructor.ASIA_SERVERS.includes(rData.srv) ? rData.srv : (lobbyClients.get(sid)?.srv || "asia1")
       });
 
       sendWs(socket, JSON.stringify({ t: "room", room: formatRoom(room), req: msg.req }));
