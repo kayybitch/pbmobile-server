@@ -395,32 +395,38 @@ function formatAcct(u) {
     equip: u.equip || {},
     stats: u.stats || {},
     items: [],
-    nick: { nc: u.nc || 1, fx: u.fx || 5 }
+    nick: { nc: u.nc || 1, fx: u.fx || 5 },
+    gm: !!u.isGM
   };
 }
 
-// GM chat commands:  /give <nick> pbc <amount>   |   /give <nick> item <itemId>
-function handleGmGive(socket, gm, text) {
-  const reply = (t) => sendWs(socket, JSON.stringify({ t: "chat", from: "[GM]", text: t }));
-  const [, nick, kind, arg] = text.trim().split(/\s+/);
+// GM give: shared by the lobby menu panel ("gm_give") and the chat commands
+// (/give <nick> pbc <amount>, /give <nick> item <itemId>). Returns { ok, text }.
+function gmGive(nick, kind, arg) {
   const target = nick && db.users.get(nick);
-  if (!target) return reply("Pemain tidak ditemukan: " + (nick || ""));
+  if (!target) return { ok: false, text: "Pemain tidak ditemukan (harus pernah login): " + (nick || "") };
   if (kind === "pbc") {
     const n = Math.floor(Number(arg));
-    if (!(n > 0) || n > 1e9) return reply("Jumlah PBC tidak valid.");
+    if (!(n > 0) || n > 1e9) return { ok: false, text: "Jumlah PBC tidak valid (1 - 1.000.000.000)." };
     target.cash += n;
-    reply(`Memberi ${n} PBC ke ${target.nick}.`);
   } else if (kind === "item") {
-    const known = db.weapons.some(w => (w.id || w.name) === arg) || (db.goods && db.goods[arg]);
-    if (!arg || !known) return reply("Item tidak dikenal: " + (arg || ""));
-    if (!target.inventory.includes(arg)) target.inventory.push(arg);
-    reply(`Memberi item ${arg} ke ${target.nick}.`);
+    const id = String(arg || "");
+    const known = db.weapons.some(w => (w.id || w.name) === id) || (db.goods && db.goods[id]) || (db.charas || []).some(c => String(c.id) === id);
+    if (!id || !known) return { ok: false, text: "Item tidak dikenal: " + id };
+    if (!target.inventory.includes(id)) target.inventory.push(id);
   } else {
-    return reply("Pakai: /give <nick> pbc <jumlah>  atau  /give <nick> item <id>");
+    return { ok: false, text: "Pakai: /give <nick> pbc <jumlah>  atau  /give <nick> item <id>" };
   }
   for (const c of lobbyClients.values()) {
     if (c.user === target && c.socket) sendWs(c.socket, JSON.stringify({ t: "acct", acct: formatAcct(target) }));
   }
+  return { ok: true, text: kind === "pbc" ? `Memberi ${Math.floor(Number(arg))} PBC ke ${target.nick}.` : `Memberi item ${arg} ke ${target.nick}.` };
+}
+
+function handleGmGive(socket, gm, text) {
+  const [, nick, kind, arg] = text.trim().split(/\s+/);
+  const r = gmGive(nick, kind, arg);
+  sendWs(socket, JSON.stringify({ t: "chat", from: "[GM]", text: r.text }));
 }
 
 function formatRoom(r) {
@@ -813,6 +819,18 @@ function handleLobbyMessage(socket, sid, messageStr) {
         user.equip[msg.slot] = msg.id;
         sendWs(socket, JSON.stringify({ t: "equip", ok: true, slot: msg.slot, id: msg.id, req: msg.req }));
       }
+      break;
+    }
+
+    case "gm_list": {
+      const list = user?.isGM ? db.weapons.map(w => ({ id: String(w.id || w.name), name: w.name || w.key || "" })) : [];
+      sendWs(socket, JSON.stringify({ t: "gm_list", list, req: msg.req }));
+      break;
+    }
+
+    case "gm_give": {
+      const r = user?.isGM ? gmGive(String(msg.nick || ""), msg.kind, msg.arg) : { ok: false, text: "Hanya GM." };
+      sendWs(socket, JSON.stringify({ t: "gm_give", ok: r.ok, text: r.text, req: msg.req }));
       break;
     }
 
