@@ -158,6 +158,12 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ v: "202610262100" }));
   }
 
+  // GM rank badge: text "GM" instead of the default patent icon (rank index 52)
+  if (pathname === "/rml/patentes_nativas/52.png") {
+    res.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "no-cache" });
+    return res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="4" y="4" width="92" height="92" rx="14" fill="#1b1f27" stroke="#ffc83d" stroke-width="5"/><text x="50" y="66" font-family="Arial Black,Arial,sans-serif" font-weight="900" font-size="44" text-anchor="middle" fill="#ffc83d">GM</text></svg>');
+  }
+
   // 2. 3D Studio Viewer Endpoint
   if (pathname === "/viewer") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -362,6 +368,30 @@ function formatAcct(u) {
   };
 }
 
+// GM chat commands:  /give <nick> pbc <amount>   |   /give <nick> item <itemId>
+function handleGmGive(socket, gm, text) {
+  const reply = (t) => sendWs(socket, JSON.stringify({ t: "chat", from: "[GM]", text: t }));
+  const [, nick, kind, arg] = text.trim().split(/\s+/);
+  const target = nick && db.users.get(nick);
+  if (!target) return reply("Pemain tidak ditemukan: " + (nick || ""));
+  if (kind === "pbc") {
+    const n = Math.floor(Number(arg));
+    if (!(n > 0) || n > 1e9) return reply("Jumlah PBC tidak valid.");
+    target.cash += n;
+    reply(`Memberi ${n} PBC ke ${target.nick}.`);
+  } else if (kind === "item") {
+    const known = db.weapons.some(w => (w.id || w.name) === arg) || (db.goods && db.goods[arg]);
+    if (!arg || !known) return reply("Item tidak dikenal: " + (arg || ""));
+    if (!target.inventory.includes(arg)) target.inventory.push(arg);
+    reply(`Memberi item ${arg} ke ${target.nick}.`);
+  } else {
+    return reply("Pakai: /give <nick> pbc <jumlah>  atau  /give <nick> item <id>");
+  }
+  for (const c of lobbyClients.values()) {
+    if (c.user === target && c.socket) sendWs(c.socket, JSON.stringify({ t: "acct", acct: formatAcct(target) }));
+  }
+}
+
 function formatRoom(r) {
   if (!r) return null;
   const hostSlot = (r.slots || []).find(s => s.id === r.host || s.sid === r.host);
@@ -440,6 +470,13 @@ function handleLobbyMessage(socket, sid, messageStr) {
     case "hello":
     case "resume": {
       const nick = msg.nick || msg.login || "Soldier_" + sid.slice(0, 4);
+      if (db.isGMNick(nick)) {
+        const alreadyGM = msg.t === "resume" && lobbyClients.get(sid)?.user?.isGM;
+        if (!alreadyGM && !db.checkGMPassword(msg.pw)) {
+          sendWs(socket, JSON.stringify({ t: "authfail", text: "ID atau senha salah." }));
+          return;
+        }
+      }
       user = db.getOrCreateUser(nick, sid);
       lobbyClients.set(sid, { socket, user });
 
@@ -749,6 +786,10 @@ function handleLobbyMessage(socket, sid, messageStr) {
     }
 
     case "chat": {
+      if (user?.isGM && String(msg.text || "").startsWith("/give ")) {
+        handleGmGive(socket, user, String(msg.text));
+        break;
+      }
       broadcastLobby({
         t: "chat",
         from: user?.nick || "Anonymous",

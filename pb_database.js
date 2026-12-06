@@ -23,8 +23,9 @@ class PbDatabase {
     // Seed GM account (rank index 52 = "GM" in ranks.json, all weapons unlocked)
     const gm = this.getOrCreateUser("GM", "gm_sid");
     gm.stats.rank = 52;
+    gm.isGM = true;
     gm.points = 99999999;
-    gm.cash = 99999999;
+    gm.cash = 99999999; // PBC (PB COIN) - shown as the cash balance in the client
     gm.clanRank = "Leader";
     gm.inventory = Array.from(new Set([...gm.inventory, ...this.weapons.map(w => w.id || w.name).filter(Boolean)]));
 
@@ -58,8 +59,19 @@ class PbDatabase {
     }
   }
 
+  // Reserved nickname + password check for the GM account (sha256, override with GM_PASSWORD_SHA256)
+  static GM_NICK = "gm";
+  static GM_PW_SHA256 = process.env.GM_PASSWORD_SHA256 || "b57ca5494845263f0ea97a43bea43a63c509f8f5fd29e75a0b178b3dcc52fa95";
+  isGMNick(nick) {
+    return String(nick || "").trim().toLowerCase() === PbDatabase.GM_NICK;
+  }
+  checkGMPassword(pw) {
+    const h = require("crypto").createHash("sha256").update(String(pw || "")).digest("hex");
+    return h === PbDatabase.GM_PW_SHA256;
+  }
+
   getOrCreateUser(nickname, sid) {
-    const cleanNick = (nickname || "Player").trim();
+    const cleanNick = this.isGMNick(nickname) ? "GM" : (nickname || "Player").trim();
     if (!this.users.has(cleanNick)) {
       const newUser = {
         sid: sid,
