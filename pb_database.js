@@ -20,6 +20,14 @@ class PbDatabase {
     this.charas = [];
 
     this.initData();
+    // Seed GM account (rank index 52 = "GM" in ranks.json, all weapons unlocked)
+    const gm = this.getOrCreateUser("GM", "gm_sid");
+    gm.stats.rank = 52;
+    gm.points = 99999999;
+    gm.cash = 99999999;
+    gm.clanRank = "Leader";
+    gm.inventory = Array.from(new Set([...gm.inventory, ...this.weapons.map(w => w.id || w.name).filter(Boolean)]));
+
     // Default server rooms
     const adminUser = this.getOrCreateUser("Commander", "host_admin_sid");
     this.createRoom({ title: "💥 5v5 Deathmatch Burning Hall", map: "BurningHall", mode: "dm", kills: 100, hostUser: adminUser });
