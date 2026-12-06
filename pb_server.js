@@ -20,6 +20,12 @@ const db = require("./pb_database");
 const PORT = process.env.PORT || 3000;
 const BASE_DIR = __dirname;
 let homeCache = { at: 0, data: null };
+// Standalone by default. Set UPSTREAM_URL=https://pbmobile.app only as a temporary fallback for assets not yet mirrored.
+const UPSTREAM = (process.env.UPSTREAM_URL || "").replace(/\/$/, "");
+function readLocalHome() {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, "data", "home.json"), "utf8")); } catch (e) { return {}; }
+}
+const MISSING_LOG = path.join(__dirname, "data", "missing_assets.log");
 // Files at the repo root that may be served publicly (everything else at the root is server code/config)
 const ROOT_PUBLIC_FILES = new Set(["index.html", "jogo.html", "viewer.html", "cc.js", "k2.webp", "K-2.obj"]);
 
@@ -191,8 +197,9 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-cache" });
       res.end(JSON.stringify(Object.assign({}, base, { online: lobbyClients.size, rooms: db.rooms.size, playing, cf: counts.cf, s: counts })));
     };
+    if (!UPSTREAM) return send(readLocalHome());
     if (homeCache.data && Date.now() - homeCache.at < 60000) return send(homeCache.data);
-    return https.get("https://pbmobile.app/home.json", { timeout: 4000 }, (up) => {
+    return https.get(UPSTREAM + "/home.json", { timeout: 4000 }, (up) => {
       let buf = "";
       up.on("data", d => (buf += d));
       up.on("end", () => {
@@ -357,7 +364,10 @@ const server = http.createServer((req, res) => {
   }
 
   // 6. Proxy missing assets directly to pbmobile.app
-  proxyHttpRequest(req, res, `https://pbmobile.app${req.url}`);
+  if (UPSTREAM) return proxyHttpRequest(req, res, `${UPSTREAM}${req.url}`);
+  if (/^\/(a|rml|static|ui|sounds)\//.test(pathname)) fs.appendFile(MISSING_LOG, req.url + "\n", () => {});
+  res.writeHead(404, { "Content-Type": "text/plain" });
+  res.end("Not found");
 });
 
 // -----------------------------------------------------------------------------
