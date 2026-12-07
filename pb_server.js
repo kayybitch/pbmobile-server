@@ -497,6 +497,55 @@ function handleGmGive(socket, gm, text) {
   sendWs(socket, JSON.stringify({ t: "chat", from: "[GM]", text: r.text }));
 }
 
+// GM chat commands: /help /online /announce /kick /mute /unmute /ban /unban
+const mutedNicks = new Set();
+const bannedNicks = new Set();
+function findClientByNick(nick) {
+  const n = String(nick || "").toLowerCase();
+  for (const c of lobbyClients.values()) if (c.user && c.user.nick.toLowerCase() === n) return c;
+  return null;
+}
+function handleGmCommand(socket, gm, text) {
+  const parts = text.trim().split(/\s+/);
+  const cmd = parts[0].toLowerCase();
+  const reply = (t) => sendWs(socket, JSON.stringify({ t: "chat", from: "[GM]", text: t }));
+  const nick = parts[1];
+  switch (cmd) {
+    case "/help":
+      return reply("/online /announce <teks> /kick <nick> /mute <nick> /unmute <nick> /ban <nick> /unban <nick> /give <nick> pbc|item <x>");
+    case "/online": {
+      const names = [...lobbyClients.values()].filter(c => c.user).map(c => c.user.nick);
+      return reply(`Online ${names.length}: ` + names.slice(0, 20).join(", "));
+    }
+    case "/announce": {
+      const msg = parts.slice(1).join(" ").slice(0, 150);
+      if (!msg) return reply("Pakai: /announce <teks>");
+      broadcastLobby({ t: "chat", from: "[GM] Pengumuman", text: msg, team: false });
+      return;
+    }
+    case "/mute": case "/unmute": {
+      const t = db.users.get(nick); if (!t || t.isGM) return reply("Pemain tidak valid: " + (nick || ""));
+      cmd === "/mute" ? mutedNicks.add(t.nick.toLowerCase()) : mutedNicks.delete(t.nick.toLowerCase());
+      return reply(`${t.nick} ${cmd === "/mute" ? "dibisukan" : "dibuka bisunya"}.`);
+    }
+    case "/kick": case "/ban": {
+      const t = db.users.get(nick); if (!t || t.isGM) return reply("Pemain tidak valid: " + (nick || ""));
+      if (cmd === "/ban") bannedNicks.add(t.nick.toLowerCase());
+      const c = findClientByNick(t.nick);
+      if (c && c.socket) {
+        sendWs(c.socket, JSON.stringify({ t: "authfail", text: cmd === "/ban" ? "Akun dibanned oleh GM." : "Dikeluarkan oleh GM." }));
+        try { c.socket.end ? c.socket.end() : c.socket.destroy(); } catch (e) {}
+      }
+      return reply(`${t.nick} ${cmd === "/ban" ? "dibanned" : "dikick"}.`);
+    }
+    case "/unban":
+      bannedNicks.delete(String(nick || "").toLowerCase());
+      return reply("Unban " + (nick || ""));
+    default:
+      return reply("Perintah tidak dikenal. Ketik /help");
+  }
+}
+
 function formatRoom(r) {
   if (!r) return null;
   const hostSlot = (r.slots || []).find(s => s.id === r.host || s.sid === r.host);
@@ -597,6 +646,7 @@ function handleLobbyMessage(socket, sid, messageStr) {
           if (!authedNick) { authFailed(ipKey); return fail("ID ou senha incorretos."); }
         }
       }
+      if (bannedNicks.has(String(authedNick).toLowerCase())) return sendWs(socket, JSON.stringify({ t: "authfail", text: "Akun dibanned oleh GM." }));
       user = db.getOrCreateUser(authedNick, sid);
       lobbyClients.set(sid, { socket, user });
 
@@ -922,6 +972,14 @@ function handleLobbyMessage(socket, sid, messageStr) {
     case "chat": {
       if (user?.isGM && String(msg.text || "").startsWith("/give ")) {
         handleGmGive(socket, user, String(msg.text));
+        break;
+      }
+      if (user?.isGM && String(msg.text || "").startsWith("/")) {
+        handleGmCommand(socket, user, String(msg.text));
+        break;
+      }
+      if (user && mutedNicks.has(user.nick.toLowerCase())) {
+        sendWs(socket, JSON.stringify({ t: "chat", from: "[GM]", text: "Kamu dibisukan." }));
         break;
       }
       broadcastLobby({
